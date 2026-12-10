@@ -2,9 +2,27 @@
 
 Ogni versione elenca solo le modifiche rilevanti. Stile minimale: una riga per punto, niente ridondanze.
 
+> **Istruzioni per chi modifica questo file (anche un'AI):**
+> - Scrivi le novità solo sotto `## [Unreleased]`, una riga per punto, stile di `CLAUDE.md` (inizio con verbo o sostantivo, niente frasi lunghe).
+> - Non creare sezioni con un numero di versione e non cambiare `APP_VERSION` in `constants/appConfig.ts`: versione e data le assegna `scripts/github.sh` al commit (bump minor, promozione di `[Unreleased]` a nuova versione, nuovo `[Unreleased]` vuoto).
+> - Non spostare voci in altre sezioni a mano: lascia `[Unreleased]` così com'è finché non si committa.
+
 ---
 
 ## [Unreleased]
+
+---
+
+## [1.184] — 2026-12-10
+
+- Fix `Test LLM`: azzera il circuit breaker prima di eseguire, mostra l'errore reale invece di `Circuit breaker active`
+- Fix URL proxy OpenAI-compatible: nessun doppio `/v1/chat/completions` se la base lo contiene già
+- `services/geminiService.ts`: `llmService.resetReliabilityState()`, helper `buildOpenAiChatUrl`
+- `tests/geminiService.test.ts`: fixture con `useOpenAiCompatibleProxy`, test per reset breaker, URL proxy e `validateApiBaseUrl`
+- `Test LLM`: Base URL validato prima della chiamata (manca `https://`, percorso errato, query), con messaggio e suggerimento
+- `Test LLM`: errori tradotti (401, 403, 404, 429, timeout, server non raggiungibile) con dettaglio tecnico
+- `Test LLM`: usa la chiave salvata nel DB anche prima di premere Done; mostra da dove arriva la chiave
+- Settings › LLM: esempi del Base URL e avviso live sotto il campo
 
 ---
 

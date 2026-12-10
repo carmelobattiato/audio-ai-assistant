@@ -7,7 +7,37 @@ import { Input } from './common/Input';
 import { Checkbox } from './common/Checkbox';
 import { AppSettings, CustomInstruction, SupportedLanguage, TranscriptionOutputFormat, ModelInfo, Theme } from '../types';
 import { DEFAULT_SETTINGS, LLM_PROVIDERS, APP_VERSION } from '../constants';
-import { llmService } from '../services/geminiService';
+import { llmService, validateApiBaseUrl } from '../services/geminiService';
+
+/** Traduce l'errore tecnico di una chiamata LLM in un messaggio leggibile con suggerimento. */
+const explainLlmError = (raw: string): { title: string; hint: string } => {
+  const r = raw.toLowerCase();
+  if (r.includes('api key non configurata')) {
+    return { title: 'Chiave API mancante', hint: 'Inseriscila nel campo e premi «Salva nel DB», poi ripeti il test.' };
+  }
+  if (/failed to fetch|networkerror|load failed|name_not_resolved|invalid url/.test(r)) {
+    return { title: 'Server non raggiungibile', hint: 'Controlla che la Base URL inizi con https:// e che il nome del server sia corretto. Verifica anche rete o VPN.' };
+  }
+  if (/\[401\]|\b401\b|token_not_found|invalid api key|api_key_invalid|no api key/.test(r)) {
+    return { title: 'Chiave non riconosciuta (401)', hint: 'Il server non accetta la chiave salvata. Reinseriscila con «Salva nel DB» o verifica che sia valida per questo proxy.' };
+  }
+  if (/\[403\]|\b403\b|permission denied/.test(r)) {
+    return { title: 'Accesso negato (403)', hint: 'La chiave non ha i permessi per questo modello o servizio.' };
+  }
+  if (/\[404\]|\b404\b|not found/.test(r)) {
+    return { title: 'Percorso non trovato (404)', hint: 'Controlla la Base URL: deve essere solo https://host (oppure https://host/v1). Non aggiungere /chat/completions.' };
+  }
+  if (/\[429\]|\b429\b|quota|rate limit|resource_exhausted/.test(r)) {
+    return { title: 'Quota o limite di richieste superato (429)', hint: 'Riprova più tardi o controlla la quota della chiave.' };
+  }
+  if (/timeout|timed out/.test(r)) {
+    return { title: 'Timeout', hint: 'Il server non ha risposto in tempo. Riprova o controlla la rete.' };
+  }
+  if (/\[5\d\d\]/.test(r)) {
+    return { title: 'Errore interno del server', hint: 'Il server ha risposto con un errore. Riprova tra poco.' };
+  }
+  return { title: 'Errore non riconosciuto', hint: 'Vedi il dettaglio tecnico qui sotto.' };
+};
 
 import { LogsTab } from './settings/LogsTab';
 import { CustomInstructionsTab } from './settings/CustomInstructionsTab';
@@ -136,19 +166,44 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
 
   // LLM test state
   type TestStatus = 'idle' | 'running' | 'ok' | 'error';
-  type TestResult = { status: TestStatus; msg?: string };
+  type TestResult = { status: TestStatus; msg?: string; hint?: string; raw?: string };
   const [chatTest, setChatTest] = useState<TestResult>({ status: 'idle' });
   const [audioTest, setAudioTest] = useState<TestResult>({ status: 'idle' });
+  const [testKeySource, setTestKeySource] = useState<string>('');
+
+  const errorResult = (raw: string): TestResult => {
+    const { title, hint } = explainLlmError(raw);
+    return { status: 'error', msg: title, hint, raw };
+  };
 
   const runLlmTest = async () => {
-    const validProvider = LLM_PROVIDERS[localSettings.llm.provider] ? localSettings.llm.provider : 'Google';
-    const testSettings = { ...localSettings.llm, provider: validProvider, maxRetries: 0, timeout: 30 };
+    const llm = localSettings.llm;
+    const validProvider = LLM_PROVIDERS[llm.provider] ? llm.provider : 'Google';
+
+    // La chiave del test: quella nel campo se diversa, altrimenti quella salvata nel DB (prop `settings`,
+    // aggiornata subito dopo "Salva nel DB"; lo snapshot locale no).
+    const typedKey = customKeyInput.trim();
+    const savedKey = settings.llm.googleApiKey?.trim() || '';
+    const apiKey = typedKey || savedKey;
+    setTestKeySource(!apiKey ? 'nessuna' : typedKey && typedKey !== savedKey ? 'campo, NON ancora salvata nel DB' : 'salvata nel DB');
+
+    const urlProblem = validateApiBaseUrl(llm.apiBaseUrl, llm.useOpenAiCompatibleProxy);
+    if (urlProblem) {
+      const r: TestResult = { status: 'error', msg: 'Base URL non valida', hint: urlProblem };
+      setChatTest(r);
+      setAudioTest(r);
+      return;
+    }
+
+    const testSettings = { ...llm, provider: validProvider, googleApiKey: apiKey, maxRetries: 0, timeout: 30 };
     setChatTest({ status: 'running' });
     setAudioTest({ status: 'running' });
+    // Il test deve riportare l'errore reale: non deve essere bloccato dal breaker di chiamate precedenti.
+    llmService.resetReliabilityState();
 
     const chatResult = await llmService.generateText('Rispondi solo con la parola OK.', testSettings);
     if (chatResult.text.startsWith('Error')) {
-      setChatTest({ status: 'error', msg: chatResult.text.replace(/^Error[^:]*:\s*/, '') });
+      setChatTest(errorResult(chatResult.text.replace(/^Error[^:]*:\s*/, '')));
     } else {
       setChatTest({ status: 'ok', msg: chatResult.text.trim().slice(0, 80) });
     }
@@ -156,11 +211,13 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({
     const silentWav = createSilentWavBase64();
     const audioResult = await llmService.transcribeAudio(silentWav, 'audio/wav', 'Italian', testSettings);
     if (audioResult.transcription.startsWith('Error')) {
-      setAudioTest({ status: 'error', msg: audioResult.transcription.replace(/^Error[^:]*:\s*/, '') });
+      setAudioTest(errorResult(audioResult.transcription.replace(/^Error[^:]*:\s*/, '')));
     } else {
       setAudioTest({ status: 'ok', msg: audioResult.transcription.trim().slice(0, 80) });
     }
   };
+
+  const apiBaseUrlProblem = validateApiBaseUrl(localSettings.llm.apiBaseUrl, localSettings.llm.useOpenAiCompatibleProxy);
 
   // API key UI state
   const [showCustomKey, setShowCustomKey] = useState(false);
@@ -692,8 +749,17 @@ const languageOptions = (["Italian", "English"] as SupportedLanguage[]).map(l =>
                     type="text"
                     value={localSettings.llm.apiBaseUrl || ''}
                     onChange={(e) => handleLocalLlmChange('apiBaseUrl', e.target.value)}
-                    placeholder="https://generativelanguage.googleapis.com"
+                    placeholder="es. https://llmproxy.genai-garage.accenture.com (vuoto = Google)"
                   />
+                  {apiBaseUrlProblem ? (
+                    <p className="text-xs text-red-400">✗ {apiBaseUrlProblem}</p>
+                  ) : (
+                    <div className="text-xs text-gray-400 space-y-0.5">
+                      <p>Proxy OpenAI-compatible (casella spuntata): scrivi solo l'host, es. <span className="font-mono text-gray-300">https://llmproxy.genai-garage.accenture.com</span></p>
+                      <p>Non scrivere <span className="font-mono">/v1/chat/completions</span>: l'app lo aggiunge da sola. Puoi anche fermarti a <span className="font-mono">/v1</span>.</p>
+                      <p>Google diretto: lascia il campo vuoto.</p>
+                    </div>
+                  )}
                   {localSettings.llm.apiBaseUrl?.trim() && (
                     <Checkbox
                       label="Proxy OpenAI-compatible (LiteLLM, ecc.) — usa /v1/chat/completions invece del Gemini SDK"
@@ -765,16 +831,27 @@ const languageOptions = (["Italian", "English"] as SupportedLanguage[]).map(l =>
                   )}
                 </div>
                 {(chatTest.status !== 'idle' || audioTest.status !== 'idle') && (
-                  <div className="space-y-1.5 text-xs font-mono">
+                  <div className="space-y-2 text-xs">
+                    {testKeySource && (
+                      <p className="text-gray-400">Chiave usata nel test: <span className="text-gray-200">{testKeySource}</span></p>
+                    )}
                     {[
                       { label: 'Chat', result: chatTest },
                       { label: 'Trascrizione audio', result: audioTest },
                     ].map(({ label, result }) => (
-                      <div key={label} className="flex items-start gap-2">
-                        <span className="text-gray-400 w-36 shrink-0">{label}:</span>
-                        {result.status === 'running' && <span className="text-gray-400">in corso…</span>}
-                        {result.status === 'ok' && <span className="text-emerald-400">✓ {result.msg}</span>}
-                        {result.status === 'error' && <span className="text-red-400 break-all">✗ {result.msg}</span>}
+                      <div key={label} className="space-y-0.5">
+                        <div className="flex items-start gap-2">
+                          <span className="text-gray-400 w-36 shrink-0">{label}:</span>
+                          {result.status === 'running' && <span className="text-gray-400">in corso…</span>}
+                          {result.status === 'ok' && <span className="text-emerald-400">✓ OK{result.msg ? ` — risposta: "${result.msg}"` : ''}</span>}
+                          {result.status === 'error' && <span className="text-red-400 font-medium">✗ {result.msg}</span>}
+                        </div>
+                        {result.status === 'error' && (
+                          <div className="pl-[9.5rem] space-y-0.5">
+                            {result.hint && <p className="text-amber-300">{result.hint}</p>}
+                            {result.raw && <p className="text-gray-500 font-mono break-all">Dettaglio: {result.raw}</p>}
+                          </div>
+                        )}
                       </div>
                     ))}
                   </div>

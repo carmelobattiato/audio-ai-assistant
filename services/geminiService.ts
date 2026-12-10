@@ -42,6 +42,49 @@ const resolveGeminiBaseUrl = (apiBaseUrl?: string, useOpenAiCompatibleProxy?: bo
   return { baseUrl: isOpenAiProxy ? '' : configured, ignored: isOpenAiProxy };
 };
 
+const PROXY_BASE_PATHS = ['', '/v1', '/v1/chat/completions'];
+
+/**
+ * Controlla il campo "API Base URL" e restituisce il motivo del problema in italiano,
+ * o `null` se il valore è utilizzabile (anche vuoto = endpoint Google di default).
+ * Non fa richieste di rete.
+ */
+export const validateApiBaseUrl = (rawBase: string | undefined, useOpenAiCompatibleProxy?: boolean): string | null => {
+  const value = (rawBase ?? '').trim();
+  if (!value) return null;
+  if (/\s/.test(value)) return 'Il Base URL contiene spazi: rimuovili.';
+  if (!/^https?:\/\//i.test(value)) {
+    return `Manca "https://" all'inizio. Scrivi: https://${value.replace(/^\/+/, '')}`;
+  }
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return 'Base URL non valido: scrivi un indirizzo completo, es. https://llmproxy.esempio.com';
+  }
+  if (url.search || url.hash) return 'Nel Base URL non servono ?query o #hash: rimuovili.';
+  const path = url.pathname.replace(/\/+$/, '');
+  const { ignored: isProxy } = resolveGeminiBaseUrl(value, useOpenAiCompatibleProxy);
+  if (isProxy && !PROXY_BASE_PATHS.includes(path)) {
+    return `Percorso "${path}" non riconosciuto. Lascia solo https://${url.host} (oppure https://${url.host}/v1): /chat/completions lo aggiunge l'app.`;
+  }
+  if (!isProxy && path) {
+    return `Percorso "${path}" con Gemini SDK. Se è un proxy OpenAI-compatibile spunta "Proxy OpenAI-compatible"; altrimenti lascia solo https://${url.host}.`;
+  }
+  return null;
+};
+
+/**
+ * Costruisce l'URL chat/completions dal baseUrl del proxy senza duplicare il path:
+ * accetta base con `/v1`, con `/v1/chat/completions` o con slash finale.
+ */
+const buildOpenAiChatUrl = (rawBase: string): string => {
+  const base = rawBase.trim().replace(/\/+$/, '');
+  if (/\/chat\/completions$/.test(base)) return base;
+  if (/\/v1$/.test(base)) return `${base}/chat/completions`;
+  return `${base}/v1/chat/completions`;
+};
+
 /**
  * Abbassa i `type` di uno schema-parametri Gemini (enum `Type.OBJECT`/`STRING`/… →
  * stringhe maiuscole) al formato JSON Schema OpenAI (minuscolo), ricorsivamente
@@ -175,6 +218,13 @@ const waitForRateLimit = async (settings: LlmSettings) => {
  * esponenziale, e token tracking. Vedi ARCHITECTURE.md § "Affidabilità API".
  */
 export const llmService = {
+  /** Azzera circuit breaker e finestra di rate limit (usato dal test LLM nelle Impostazioni). */
+  resetReliabilityState: (): void => {
+    consecutiveErrors = 0;
+    circuitBreakerTrippedUntil = 0;
+    requestTimestamps.length = 0;
+  },
+
   /**
    * Genera testo da un prompt (string o `Part[]`).
    * @param promptOrParts Prompt testuale o parti multimodali.
@@ -212,7 +262,7 @@ export const llmService = {
             if (ignored && apiBaseUrl) {
               // Non-Google proxy (LiteLLM, etc.): use OpenAI-compatible format
               const base = apiBaseUrl.trim().replace(/\/$/, '');
-              const fullUrl = `${base}/v1/chat/completions`;
+              const fullUrl = buildOpenAiChatUrl(base);
               const headers: HeadersInit = { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiKey}` };
               const messages: { role: string; content: string }[] = [];
               if (systemInstruction) messages.push({ role: 'system', content: systemInstruction });
@@ -349,7 +399,7 @@ export const llmService = {
         // Proxy OpenAI-compatibile (LiteLLM, ecc.): traduce il tool-calling Gemini
         // in formato OpenAI (tools / tool_calls / messaggi tool). Vedi generateText/transcribeAudio.
         const base = configuredBaseUrl.replace(/\/$/, '');
-        const fullUrl = `${base}/v1/chat/completions`;
+        const fullUrl = buildOpenAiChatUrl(base);
         const headers: HeadersInit = { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiKey}` };
 
         const openAiTools = tools.map(t => ({
@@ -490,7 +540,7 @@ export const llmService = {
             if (isOpenAiProxy && configuredBaseUrl) {
               // Proxy path: send audio as multimodal image_url (LiteLLM converts to Gemini inlineData)
               const base = configuredBaseUrl.replace(/\/$/, '');
-              const fullUrl = `${base}/v1/chat/completions`;
+              const fullUrl = buildOpenAiChatUrl(base);
               const headers: HeadersInit = { 'Content-Type': 'application/json' };
               if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
               const proxyResponse = await promiseWithTimeout(

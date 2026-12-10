@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type { LlmSettings } from '@/types';
+import { validateApiBaseUrl } from '@/services/geminiService';
 
 // loggingService touches window/crypto/setInterval — stub it out for unit tests.
 vi.mock('@/services/loggingService', () => ({
@@ -20,6 +21,7 @@ const customSettings = (over: Partial<LlmSettings> = {}): LlmSettings => ({
   provider: 'Google',
   model: 'gemini-3.8-flash',
   apiBaseUrl: 'https://api.example.com/v1',
+  useOpenAiCompatibleProxy: true,
   googleApiKey: 'k',
   customPromptInstruction: '',
   enhanceWithWebSearch: false,
@@ -102,6 +104,37 @@ describe('llmService — circuit breaker', () => {
     const r = await svc.generateText('p', s);
     expect(r.text).not.toMatch(/Circuit breaker/);
   });
+
+  it('resetReliabilityState clears an active breaker', async () => {
+    vi.stubGlobal('fetch', failFetch());
+    const svc = await freshService();
+    const s = customSettings();
+
+    for (let i = 0; i < 3; i++) await svc.generateText('p', s);
+    expect((await svc.generateText('p', s)).text).toMatch(/Circuit breaker active/);
+
+    svc.resetReliabilityState();
+    const r = await svc.generateText('p', s);
+    expect(r.text).not.toMatch(/Circuit breaker/);
+    expect(r.text).toMatch(/Error from Google API/);
+  });
+});
+
+describe('llmService — URL proxy OpenAI-compatible', () => {
+  const calledUrl = (fetchMock: ReturnType<typeof vi.fn>) => fetchMock.mock.calls[0]?.[0];
+
+  it.each([
+    ['https://proxy.example.com', 'https://proxy.example.com/v1/chat/completions'],
+    ['https://proxy.example.com/v1', 'https://proxy.example.com/v1/chat/completions'],
+    ['https://proxy.example.com/v1/chat/completions', 'https://proxy.example.com/v1/chat/completions'],
+    ['https://proxy.example.com/v1/chat/completions/', 'https://proxy.example.com/v1/chat/completions'],
+  ])('base %s → %s (nessun path duplicato)', async (base, expected) => {
+    const fetchMock = okFetch();
+    vi.stubGlobal('fetch', fetchMock);
+    const svc = await freshService();
+    await svc.generateText('p', customSettings({ apiBaseUrl: base }));
+    expect(calledUrl(fetchMock)).toBe(expected);
+  });
 });
 
 describe('llmService — rate limiter', () => {
@@ -147,5 +180,25 @@ describe('llmService — config guards', () => {
     const svc = await freshService();
     const res = await svc.generateText('p', customSettings({ googleApiKey: '' }));
     expect(res.text).toMatch(/API Key non configurata/);
+  });
+});
+
+describe('validateApiBaseUrl', () => {
+  it.each([
+    ['', true, null],
+    ['https://llmproxy.genai-garage.accenture.com', true, null],
+    ['https://llmproxy.genai-garage.accenture.com/v1', true, null],
+    ['https://llmproxy.genai-garage.accenture.com/v1/chat/completions/', true, null],
+    ['llmproxy.genai-garage.accenture.com', true, 'Manca "https://"'],
+    ['https://llmproxy.genai-garage.accenture.com/v1/chat/completitions/', true, 'Percorso "/v1/chat/completitions" non riconosciuto'],
+    ['https://llmproxy.genai-garage.accenture.com?key=1', true, 'query'],
+    ['https://llmproxy.genai-garage.accenture.com/ ', true, null],
+    ['https://host .com', true, 'spazi'],
+    ['https://generativelanguage.googleapis.com', false, null],
+    ['https://host.example.com/gateway', false, 'Gemini SDK'],
+  ])('%s (proxy=%s) → %s', (url, proxy, expected) => {
+    const res = validateApiBaseUrl(url, proxy);
+    if (expected === null) expect(res).toBeNull();
+    else expect(res).toMatch(new RegExp(expected));
   });
 });
