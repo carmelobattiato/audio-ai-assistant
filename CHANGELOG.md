@@ -13,6 +13,12 @@ Ogni versione elenca solo le modifiche rilevanti. Stile minimale: una riga per p
 
 ---
 
+## [1.185] — 2026-12-10
+
+- Fix collegamento sessione ↔ evento Outlook: `hooks/useV4CalendarSync.ts` salva gli eventi del plugin v4 in IndexedDB a ogni cambio, così il link (`Link Session`) viene scritto e resta dopo il reload
+
+---
+
 ## [1.184] — 2026-12-10
 
 - Fix `Test LLM`: azzera il circuit breaker prima di eseguire, mostra l'errore reale invece di `Circuit breaker active`

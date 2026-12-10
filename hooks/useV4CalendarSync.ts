@@ -32,6 +32,9 @@ const AUTO_SYNC_GAP_MS = 30_000;
 /** Shared by every hook instance, so app-open and calendar-open don't double up. */
 let lastRequestAt = 0;
 
+/** Last localStorage payload written to IndexedDB, so unchanged polls don't re-write. */
+let lastPersistedRaw: string | null = null;
+
 function postSyncRequest(reason: string): void {
   lastRequestAt = Date.now();
   window.postMessage({ type: MSG_REQUEST, reason }, '*');
@@ -134,8 +137,8 @@ const EMPTY: V4Data = {
 };
 
 /**
- * Reads extension-v4's calendar bridge. Memory only: the plugin owns the data
- * and re-pushes it every cycle, so there is nothing to persist here.
+ * Reads extension-v4's calendar bridge. The plugin owns the data and re-pushes
+ * it every cycle; a copy is kept in IndexedDB only so links can be stored on it.
  */
 export function useV4CalendarSync(): V4CalendarSyncState {
   const [data, setData] = useState<V4Data>(EMPTY);
@@ -151,8 +154,21 @@ export function useV4CalendarSync(): V4CalendarSyncState {
 
   const read = useCallback(() => {
     const extTs = readNumber(K.extTs);
+    const raw = localStorage.getItem(K.events);
+    const events = mapEvents(raw);
+
+    // Persist the plugin's events so a session can be linked to them: the link
+    // is written on the event record, which only exists in IndexedDB. Written
+    // only when the payload changes (read() also runs on every poll tick).
+    if (raw !== lastPersistedRaw && events.length > 0) {
+      lastPersistedRaw = raw;
+      db.upsertCalendarEvents(events).catch((err) => {
+        loggingService.warn(LOG_EVENT, `Eventi plugin non salvati: ${err?.message || err}`);
+      });
+    }
+
     setData({
-      events: mapEvents(localStorage.getItem(K.events)),
+      events,
       pluginDetected: extTs !== null && Date.now() - extTs < PLUGIN_STALE_MS,
       outlookState: (localStorage.getItem(K.state) as V4OutlookState) || 'unknown',
       lastDataAt: readNumber(K.ts),
