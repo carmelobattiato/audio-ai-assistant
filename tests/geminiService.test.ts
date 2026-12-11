@@ -137,6 +137,38 @@ describe('llmService — URL proxy OpenAI-compatible', () => {
   });
 });
 
+describe('llmService — immagini nel proxy OpenAI-compatible', () => {
+  const sentMessages = (fetchMock: ReturnType<typeof vi.fn>) =>
+    JSON.parse(fetchMock.mock.calls[0]?.[1]?.body as string).messages;
+
+  it('invia le inlineData come image_url data URL insieme al testo', async () => {
+    const fetchMock = okFetch();
+    vi.stubGlobal('fetch', fetchMock);
+    const svc = await freshService();
+    await svc.generateText(
+      [{ text: 'descrivi' }, { inlineData: { mimeType: 'image/png', data: 'AAAA' } }],
+      customSettings(),
+    );
+    const msgs = sentMessages(fetchMock);
+    expect(msgs[msgs.length - 1]).toEqual({
+      role: 'user',
+      content: [
+        { type: 'text', text: 'descrivi' },
+        { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } },
+      ],
+    });
+  });
+
+  it('senza immagini resta una stringa di solo testo', async () => {
+    const fetchMock = okFetch();
+    vi.stubGlobal('fetch', fetchMock);
+    const svc = await freshService();
+    await svc.generateText([{ text: 'uno' }, { text: 'due' }], customSettings());
+    const msgs = sentMessages(fetchMock);
+    expect(msgs[msgs.length - 1]).toEqual({ role: 'user', content: 'uno\n\ndue' });
+  });
+});
+
 describe('llmService — rate limiter', () => {
   it('waits when the request window is full, then proceeds', async () => {
     vi.useFakeTimers();

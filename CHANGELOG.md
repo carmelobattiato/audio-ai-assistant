@@ -13,6 +13,13 @@ Ogni versione elenca solo le modifiche rilevanti. Stile minimale: una riga per p
 
 ---
 
+## [1.186] — 2026-12-11
+
+- Fix chat: le immagini allegate non arrivavano al modello con proxy OpenAI-compatible (`services/geminiService.ts`: inlineData inviate come `image_url`)
+- `tests/geminiService.test.ts`: test per immagini nel proxy e per messaggi di solo testo
+
+---
+
 ## [1.185] — 2026-12-10
 
 - Fix collegamento sessione ↔ evento Outlook: `hooks/useV4CalendarSync.ts` salva gli eventi del plugin v4 in IndexedDB a ogni cambio, così il link (`Link Session`) viene scritto e resta dopo il reload

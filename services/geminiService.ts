@@ -264,9 +264,32 @@ export const llmService = {
               const base = apiBaseUrl.trim().replace(/\/$/, '');
               const fullUrl = buildOpenAiChatUrl(base);
               const headers: HeadersInit = { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiKey}` };
-              const messages: { role: string; content: string }[] = [];
+              // Le immagini (inlineData) vanno inviate come image_url in formato OpenAI;
+              // senza di esse il proxy riceverebbe solo il testo e il modello non vedrebbe nulla.
+              type OpenAiContentPart = { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } };
+              const messages: { role: string; content: string | OpenAiContentPart[] }[] = [];
               if (systemInstruction) messages.push({ role: 'system', content: systemInstruction });
-              messages.push({ role: 'user', content: typeof promptOrParts === 'string' ? promptOrParts : promptOrParts.map(partText).filter(Boolean).join('\n\n') });
+              if (typeof promptOrParts === 'string') {
+                messages.push({ role: 'user', content: promptOrParts });
+              } else {
+                const contentParts: OpenAiContentPart[] = [];
+                for (const p of promptOrParts) {
+                  const inline = (p as { inlineData?: { mimeType?: string; data?: string } }).inlineData;
+                  if (inline?.data) {
+                    contentParts.push({ type: 'image_url', image_url: { url: `data:${inline.mimeType ?? 'image/png'};base64,${inline.data}` } });
+                  } else {
+                    const text = partText(p);
+                    if (text) contentParts.push({ type: 'text', text });
+                  }
+                }
+                const hasImages = contentParts.some(c => c.type === 'image_url');
+                messages.push({
+                  role: 'user',
+                  content: hasImages
+                    ? contentParts
+                    : contentParts.map(c => (c.type === 'text' ? c.text : '')).filter(Boolean).join('\n\n'),
+                });
+              }
               const response = await promiseWithTimeout(
                 fetch(fullUrl, { method: 'POST', headers, body: JSON.stringify({ model, messages }), signal }),
                 timeout * 1000,
