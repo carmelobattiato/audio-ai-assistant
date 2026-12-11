@@ -13,6 +13,13 @@ Ogni versione elenca solo le modifiche rilevanti. Stile minimale: una riga per p
 
 ---
 
+## [1.187] — 2026-12-11
+
+- Fix chat con proxy Gemini nativo: `contents` inviato con `role: user` (il proxy rifiutava "Please use a valid role") in `services/geminiService.ts`, anche per la trascrizione audio nativa
+- `tests/geminiService.native.test.ts`: test per il ruolo nelle richieste Gemini native
+
+---
+
 ## [1.186] — 2026-12-11
 
 - Fix chat: le immagini allegate non arrivavano al modello con proxy OpenAI-compatible (`services/geminiService.ts`: inlineData inviate come `image_url`)

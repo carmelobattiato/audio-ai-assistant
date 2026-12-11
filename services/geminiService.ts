@@ -319,7 +319,9 @@ export const llmService = {
             });
             const params: GenerateContentParameters = {
                 model,
-                contents: typeof promptOrParts === 'string' ? { parts: [{ text: promptOrParts }] } : { parts: promptOrParts },
+                // Il ruolo va esplicitato: un proxy (LiteLLM/Vertex) rifiuta contents senza `role`
+                // con "Please use a valid role: user, model".
+                contents: [{ role: 'user', parts: typeof promptOrParts === 'string' ? [{ text: promptOrParts }] : promptOrParts }],
                 config: {
                     ...(systemInstruction && { systemInstruction }),
                     ...(enhanceWithWebSearch && { tools: [{ googleSearch: {} }] })
@@ -606,7 +608,7 @@ export const llmService = {
             });
             const response: GenerateContentResponse = await promiseWithTimeout(ai.models.generateContent({
                 model,
-                contents: { parts: [{ inlineData: { mimeType, data: audioBase64 } }, { text: transcribePrompt }] },
+                contents: [{ role: 'user', parts: [{ inlineData: { mimeType, data: audioBase64 } }, { text: transcribePrompt }] }],
             }), timeout * 1000, signal);
             consecutiveErrors = 0;
             loggingService.debug('TRANSCRIPTION_GEMINI_SUCCESS', `attempt=${attempt} model=${model} audio=${(audioDecodedBytes / 1024 / 1024).toFixed(2)}MB`, {
